@@ -42,6 +42,7 @@ if(BLAZAR_BUILD_CLAP)
  clap_juce_extensions_plugin(TARGET Blazar
   CLAP_ID "local.doglab.blazar"
   CLAP_FEATURES instrument synthesizer stereo)
+ target_compile_definitions(Blazar PRIVATE BLAZAR_CLAP=1)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
