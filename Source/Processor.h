@@ -5,7 +5,14 @@
 #include <limits>
 #include <locale>
 #include <sstream>
-class Processor final:public juce::AudioProcessor{
+#if BLAZAR_CLAP
+#include <clap-juce-extensions/clap-juce-extensions.h>
+#endif
+class Processor final:public juce::AudioProcessor
+#if BLAZAR_CLAP
+ ,public clap_juce_extensions::clap_juce_audio_processor_capabilities
+#endif
+{
  quasar::Engine engine;
  juce::AudioProcessorValueTreeState state;
  std::array<std::atomic<float>*,quasar::parameterCount> values{};
@@ -42,6 +49,19 @@ class Processor final:public juce::AudioProcessor{
   input>>value;
   return !input.fail()&&input.eof()&&std::isfinite(value);
  }
+ // CLAP note expressions, queued by the wrapper before processBlock and applied
+ // sample-accurately while rendering. Expressions are applied per MIDI channel
+ // (the engine keeps bend/pressure per channel), so they act per note only when
+ // the host gives each note its own channel.
+ struct Expression{int time=0,channel=-1,id=0;double value=0;};
+ std::array<Expression,512> expressions{};int expressionCount=0;
+ void apply(const Expression& e){
+  const int first=e.channel<0?0:std::clamp(e.channel,0,15),last=e.channel<0?15:first;
+  for(int ch=first;ch<=last;++ch){
+   if(e.id==2)engine.bend(ch,e.value/2.);            // CLAP_NOTE_EXPRESSION_TUNING, semitones; bend range is +/-2
+   else if(e.id==6)engine.pressure(ch,e.value);      // CLAP_NOTE_EXPRESSION_PRESSURE, 0..1
+  }
+ }
  void handle(const juce::MidiMessage& m){
   int ch=std::clamp(m.getChannel()-1,0,15);
   if(m.isNoteOn())engine.noteOn(m.getNoteNumber(),ch,m.getFloatVelocity());
@@ -63,6 +83,18 @@ public:
   for(int i=0;i<quasar::choiceCount;++i)values[quasar::floatCount+i]=state.getRawParameterValue(quasar::choiceParameters[i].id);
  }
  const juce::String getName()const override{return "Blazar";}
+ bool supportsMPE()const override{return true;}
+#if BLAZAR_CLAP
+ bool supportsNoteExpressions()override{return true;}
+ bool supportsDirectEvent(uint16_t space,uint16_t type)override{return space==CLAP_CORE_EVENT_SPACE_ID&&type==CLAP_EVENT_NOTE_EXPRESSION;}
+ void handleDirectEvent(const clap_event_header_t* event,int sampleOffset)override{
+  if(event->space_id!=CLAP_CORE_EVENT_SPACE_ID||event->type!=CLAP_EVENT_NOTE_EXPRESSION||expressionCount>=int(expressions.size()))return;
+  auto* e=reinterpret_cast<const clap_event_note_expression*>(event);
+  if(e->expression_id!=CLAP_NOTE_EXPRESSION_TUNING&&e->expression_id!=CLAP_NOTE_EXPRESSION_PRESSURE)return;
+  if(!std::isfinite(e->value))return;
+  expressions[size_t(expressionCount++)]={std::max(0,int(e->header.time)-sampleOffset),e->channel,int(e->expression_id),e->value};
+ }
+#endif
  bool acceptsMidi()const override{return true;}bool producesMidi()const override{return false;}bool isMidiEffect()const override{return false;}
  double getTailLengthSeconds()const override{return 60;}
  int getNumPrograms()override{return quasar::programCount;}int getCurrentProgram()override{return program.load();}
@@ -94,8 +126,11 @@ public:
   keyboard.processNextMidiBuffer(midi,0,audio.getNumSamples(),true);
   int position=0;auto render=[&](int end){for(;position<end;++position){auto x=engine.tick();float gain=volumeGain.getNextValue();float samples[]={float(x.l)*gain,float(x.r)*gain};
    for(int ch=0;ch<2;++ch){audio.setSample(ch,position,samples[ch]);peaks[ch]=std::max(peaks[ch],std::abs(samples[ch]));squares[ch]+=double(samples[ch])*samples[ch];}}};
-  for(const auto event:midi){render(std::clamp(event.samplePosition,position,audio.getNumSamples()));handle(event.getMessage());}
-  render(audio.getNumSamples());midi.clear();
+  int nextExpression=0;
+  auto applyExpressions=[&](int until){for(;nextExpression<expressionCount&&expressions[size_t(nextExpression)].time<=until;++nextExpression){
+   render(std::clamp(expressions[size_t(nextExpression)].time,position,audio.getNumSamples()));apply(expressions[size_t(nextExpression)]);}};
+  for(const auto event:midi){const int at=std::clamp(event.samplePosition,position,audio.getNumSamples());applyExpressions(at);render(at);handle(event.getMessage());}
+  applyExpressions(audio.getNumSamples());render(audio.getNumSamples());midi.clear();expressionCount=0;
   for(int ch=0;ch<2;++ch){meterRms[ch].store(float(std::sqrt(squares[ch]/std::max(1,audio.getNumSamples()))),std::memory_order_relaxed);
    float previous=meterPeak[ch].load(std::memory_order_relaxed);
    while(previous<peaks[ch]&&!meterPeak[ch].compare_exchange_weak(previous,peaks[ch],std::memory_order_relaxed)){} }

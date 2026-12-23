@@ -32,6 +32,19 @@ target_link_libraries(Blazar PRIVATE juce::juce_audio_utils PUBLIC juce::juce_re
 juce_add_binary_data(BlazarArtwork SOURCES Assets/BlazarAccretion.png)
 target_link_libraries(Blazar PRIVATE BlazarArtwork)
 
+option(BLAZAR_BUILD_CLAP "Build a CLAP plugin via clap-juce-extensions" ON)
+set(BLAZAR_CLAP_EXTENSIONS_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/dependencies/clap-juce-extensions" CACHE PATH "Path to clap-juce-extensions")
+if(BLAZAR_BUILD_CLAP)
+ if(NOT EXISTS "${BLAZAR_CLAP_EXTENSIONS_SOURCE}/CMakeLists.txt")
+  message(FATAL_ERROR "Initialize clap-juce-extensions with git submodule update --init --recursive, or pass -DBLAZAR_BUILD_CLAP=OFF.")
+ endif()
+ add_subdirectory("${BLAZAR_CLAP_EXTENSIONS_SOURCE}" "${CMAKE_BINARY_DIR}/clap-extensions" EXCLUDE_FROM_ALL)
+ clap_juce_extensions_plugin(TARGET Blazar
+  CLAP_ID "local.doglab.blazar"
+  CLAP_FEATURES instrument synthesizer stereo)
+ target_compile_definitions(Blazar PRIVATE BLAZAR_CLAP=1)
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
  option(BLAZAR_ADHOC_SIGN "Ad-hoc sign macOS plugin bundles for local use" ON)
  if(BLAZAR_ADHOC_SIGN)
