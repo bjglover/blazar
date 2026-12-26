@@ -1,3 +1,6 @@
 [submodule "JUCE"]
 	path = dependencies/JUCE
 	url = https://github.com/juce-framework/JUCE.git
+[submodule "dependencies/clap-juce-extensions"]
+	path = dependencies/clap-juce-extensions
+	url = https://github.com/free-audio/clap-juce-extensions.git
